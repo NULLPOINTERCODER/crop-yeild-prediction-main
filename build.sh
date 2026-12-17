@@ -7,8 +7,12 @@ echo "--- Installing Dependencies ---"
 python3 -m pip install -r requirements.txt --break-system-packages --no-cache-dir
 
 echo "--- Running Migrations ---"
-# Note: Migrations applied to the database configured via DATABASE_URL
-python3 manage.py migrate --noinput
+# Prefer direct (unpooled) connection for schema migrations when available (e.g. Neon)
+if [ -n "$DATABASE_URL_UNPOOLED" ]; then
+  DATABASE_URL="$DATABASE_URL_UNPOOLED" python3 manage.py migrate --noinput
+else
+  python3 manage.py migrate --noinput
+fi
 
 echo "--- Collecting Static Files ---"
 python3 manage.py collectstatic --noinput --clear

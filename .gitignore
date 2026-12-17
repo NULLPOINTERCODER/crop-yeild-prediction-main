@@ -122,3 +122,5 @@ api_key.txt
 secret_key.txt
 # Vercel build artifacts
 staticfiles_build/
+.neon
+node_modules/
