@@ -1,7 +1,23 @@
+import re
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
-from .models import FarmInput, Contact, PesticideShop
+from .models import FarmInput, Contact, PesticideShop, UserProfile
+
+
+def normalize_indian_phone(phone, required=True):
+    """Validate and normalize a 10-digit Indian mobile number."""
+    phone = (phone or '').strip()
+    if not phone and not required:
+        return ''
+    digits = re.sub(r'\D', '', phone)
+    if len(digits) == 12 and digits.startswith('91'):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith('0'):
+        digits = digits[1:]
+    if len(digits) != 10:
+        raise forms.ValidationError("Please enter a valid 10-digit mobile number.")
+    return digits
 
 class FarmInputForm(forms.ModelForm):
     class Meta:
@@ -82,6 +98,65 @@ class PesticideShopForm(forms.ModelForm):
             'state': forms.Select(attrs={'class': 'form-select', 'id': 'id_state'}),
             'district': forms.Select(attrs={'class': 'form-select', 'id': 'id_district'}),
             'address': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Complete shop address', 'id': 'id_address'}),
-            'pincode': forms.TextInput(attrs={'class': 'form-control', 'placeholder': '6-digit pincode', 'id': 'id_pincode'}),
+            'pincode': forms.TextInput(attrs={'class': 'form-control', 'placeholder': '6-digit pincode', 'id': 'id_pincode', 'maxlength': '6'}),
             'pesticides_available': forms.Textarea(attrs={'class': 'form-control', 'rows': 4, 'placeholder': 'List pesticides available (e.g., Neem Oil, Chlorpyrifos, Imidacloprid)', 'id': 'id_pesticides_available'}),
         }
+
+    def clean_phone(self):
+        return normalize_indian_phone(self.cleaned_data.get('phone'), required=True)
+
+    def clean_pincode(self):
+        pincode = (self.cleaned_data.get('pincode') or '').strip()
+        if not re.fullmatch(r'\d{6}', pincode):
+            raise forms.ValidationError("Please enter a valid 6-digit pincode.")
+        return pincode
+
+
+class UserProfileForm(forms.ModelForm):
+    email = forms.EmailField(
+        required=True,
+        widget=forms.EmailInput(attrs={'class': 'form-control', 'placeholder': 'your.email@example.com'})
+    )
+
+    class Meta:
+        model = UserProfile
+        fields = [
+            'full_name', 'phone', 'state', 'district', 'village',
+            'farm_size_hectares', 'primary_crop', 'soil_type', 'irrigation'
+        ]
+        widgets = {
+            'full_name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Enter your full name'}),
+            'phone': forms.TextInput(attrs={'class': 'form-control', 'placeholder': '10-digit mobile number'}),
+            'state': forms.Select(attrs={'class': 'form-select', 'id': 'id_state'}),
+            'district': forms.Select(attrs={'class': 'form-select', 'id': 'id_district'}),
+            'village': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Village / Town (optional)'}),
+            'farm_size_hectares': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0.01', 'placeholder': 'e.g., 2.5'}),
+            'primary_crop': forms.Select(attrs={'class': 'form-select'}),
+            'soil_type': forms.Select(attrs={'class': 'form-select'}),
+            'irrigation': forms.Select(attrs={'class': 'form-select'}),
+        }
+
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        if user and not self.is_bound:
+            self.fields['email'].initial = user.email
+
+    def clean_phone(self):
+        return normalize_indian_phone(self.cleaned_data.get('phone'), required=False)
+
+    def clean_farm_size_hectares(self):
+        size = self.cleaned_data.get('farm_size_hectares')
+        if size is not None and size <= 0:
+            raise forms.ValidationError("Farm size must be greater than 0 hectares.")
+        return size
+
+    def save(self, commit=True):
+        profile = super().save(commit=False)
+        if self.user:
+            self.user.email = self.cleaned_data['email']
+            if commit:
+                self.user.save(update_fields=['email'])
+        if commit:
+            profile.save()
+        return profile

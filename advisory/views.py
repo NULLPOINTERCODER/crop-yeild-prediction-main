@@ -5,14 +5,20 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView
 from django.http import JsonResponse
 from django.conf import settings
-from .forms import FarmInputForm, SignupForm, ContactForm, PesticideShopForm
-from .models import FarmInput, Recommendation, Contact, PesticideShop
+from .forms import FarmInputForm, SignupForm, ContactForm, PesticideShopForm, UserProfileForm
+from .models import FarmInput, Recommendation, Contact, PesticideShop, UserProfile
 from .ml_model import yield_predictor
 import traceback
 import requests
-import openai
+from .llm import generate_chat_completion
+from .language_utils import detect_language_from_state, get_language_info
+import json
 import os
+from pathlib import Path
 from datetime import datetime
+
+with open(Path(__file__).resolve().parent / 'indian_states_districts.json', 'r', encoding='utf-8') as f:
+    INDIA_STATES_DATA = json.load(f).get('states', [])
 
 def home(request):
     """Home page view"""
@@ -150,14 +156,57 @@ def signup(request):
         form = SignupForm(request.POST)
         if form.is_valid():
             user = form.save()
+            UserProfile.objects.get_or_create(user=user)
             login(request, user)
-            messages.success(request, "Account created successfully! Welcome to Krishi Salahkar.")
-            return redirect('home')
+            messages.success(request, "Account created successfully! Please complete your profile.")
+            return redirect('profile')
         else:
             messages.error(request, "Please correct the errors below.")
     else:
         form = SignupForm()
     return render(request, 'advisory/signup.html', {'form': form})
+
+
+@login_required(login_url='/login/')
+def profile(request):
+    """User profile overview with completion status"""
+    user_profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    missing_fields = user_profile.get_missing_fields()
+    return render(request, 'advisory/profile.html', {
+        'profile': user_profile,
+        'missing_fields': missing_fields,
+        'completion_percentage': user_profile.completion_percentage,
+        'is_complete': len(missing_fields) == 0,
+    })
+
+
+@login_required(login_url='/login/')
+def edit_profile(request):
+    """Complete or edit user profile"""
+    user_profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    was_complete = user_profile.is_complete
+    if request.method == 'POST':
+        form = UserProfileForm(request.POST, instance=user_profile, user=request.user)
+        if form.is_valid():
+            updated_profile = form.save()
+            if updated_profile.is_complete:
+                messages.success(request, "Profile saved and 100% complete!")
+            else:
+                messages.success(request, "Profile updated! You can fill the remaining details anytime.")
+            return redirect('profile')
+        else:
+            messages.error(request, "Please correct the errors highlighted below.")
+    else:
+        form = UserProfileForm(instance=user_profile, user=request.user)
+
+    return render(request, 'advisory/profile_edit.html', {
+        'form': form,
+        'profile': user_profile,
+        'was_complete': was_complete,
+        'india_states_data': INDIA_STATES_DATA,
+        'selected_state': form['state'].value() or '',
+        'selected_district': form['district'].value() or '',
+    })
 
 def weather_forecast(request):
     """Weather forecast view"""
@@ -252,41 +301,44 @@ def chatbot(request):
     if request.method == 'POST':
         try:
             user_message = request.POST.get('message', '').strip()
+            lang_code = (request.POST.get('language') or request.session.get('site_language') or 'en').strip().lower()
+            lang_info = get_language_info(lang_code)
 
             if not user_message:
                 return JsonResponse({'error': 'Message is required'}, status=400)
 
-            # Set Together AI API key from settings
-
-            # Improved farming-specific context with kindness and responsiveness emphasis
-            system_prompt = """You are Krishi Salahkar, a kind, polite, and responsive AI agricultural assistant specializing in farming advice for India.
-            You help farmers with:
-            - Crop selection and planning
-            - Soil management and fertilization
-            - Pest and disease control
-            - Irrigation techniques
-            - Weather-based farming decisions
-            - Sustainable farming practices
-            - Region-specific agricultural knowledge across all Indian states
-
-            Always provide practical, actionable advice based on scientific farming principles.
-            Keep responses concise, informative, and kind.
-            Always respond in a friendly and encouraging manner.
-            If you don't know something specific to a particular state or district, acknowledge this politely and provide general best practices."""
-
-            # Create chat completion using Together AI API
-            client = openai.OpenAI(api_key=settings.TOGETHER_AI_API_KEY, base_url="https://api.together.xyz/v1")
-            response = client.chat.completions.create(
-                model="mistralai/Mixtral-8x7B-Instruct-v0.1",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message}
-                ],
-                max_tokens=500,
-                temperature=0.7
+            language_instruction = (
+                f"- Respond naturally in {lang_info['name']} ({lang_info['native_name']}) using its native script, "
+                "using simple farmer-friendly agricultural terms."
+                if lang_info['code'] != 'en'
+                else "- Respond clearly in English using simple farmer-friendly agricultural terms."
             )
 
-            bot_response = response.choices[0].message.content.strip()
+            # Agricultural AI system prompt for Krishi Salahkar AI
+            system_prompt = f"""You are Krishi Salahkar AI, a knowledgeable, warm, and practical agricultural advisory AI assistant built for Indian farmers.
+You specialize in Indian agriculture and farming guidance, including:
+- Crop selection and seasonal planning (Kharif, Rabi, Zaid)
+- Soil health, organic amendments, and balanced NPK & micronutrient fertilization
+- Irrigation scheduling and water conservation
+- Pest, weed, and disease identification and Integrated Pest Management (IPM)
+- Weather-smart farming decisions and climate resilience
+- Seed varieties, crop rotation, and post-harvest storage across Indian states and districts
+
+Guidelines:
+- Always answer from the perspective of a practical, science-backed agricultural advisor.
+- Give clear, actionable, farmer-friendly advice with specific timings, doses, or steps where helpful, and note when local soil testing or Krishi Vigyan Kendra (KVK) guidance should confirm exact rates.
+- If a question is unrelated to agriculture or farming, politely explain that you are an agricultural AI assistant and offer to help with crops, soil, weather, irrigation, or pest management.
+- Format your reply in clean plain text using short paragraphs or numbered points (avoid Markdown tables, `#` headings, or `**` bold markers) so it reads clearly in a compact chat window.
+{language_instruction}"""
+
+            bot_response = generate_chat_completion(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_message},
+                ],
+                max_tokens=1200,
+                temperature=0.5,
+            )
             logging.info(f"User message: {user_message}")
             logging.info(f"Bot response: {bot_response}")
 
@@ -300,9 +352,9 @@ def chatbot(request):
             traceback.print_exc()  # Print full traceback
             logging.error(f"Chatbot error: {str(e)}")
 
-            # Check if error is related to Together AI API key or request
+            # Check if error is related to AI API key or authentication
             if 'Invalid' in str(e) or 'Unauthorized' in str(e) or 'api key' in str(e).lower():
-                error_message = "Together AI API key error: Please check your API key configuration."
+                error_message = "AI API key error: Please check your API key configuration."
                 logging.error(error_message)
                 return JsonResponse({'error': error_message}, status=500)
 
@@ -336,13 +388,21 @@ def register_shop(request):
         form = PesticideShopForm(request.POST)
         if form.is_valid():
             shop = form.save()
-            messages.success(request, "Shop registered successfully! It will be verified and listed soon.")
-            return redirect('home')
+            messages.success(
+                request,
+                f"Shop '{shop.shop_name}' registered successfully! It is now listed for {shop.district} and pending verification."
+            )
+            return redirect('nearby_shops', district=shop.district)
         else:
-            messages.error(request, "Please correct the errors in the form.")
+            messages.error(request, "Please correct the errors highlighted below.")
     else:
         form = PesticideShopForm()
-    return render(request, 'advisory/register_shop.html', {'form': form})
+    return render(request, 'advisory/register_shop.html', {
+        'form': form,
+        'india_states_data': INDIA_STATES_DATA,
+        'selected_state': form['state'].value() or '',
+        'selected_district': form['district'].value() or '',
+    })
 
 def nearby_shops(request, district=None):
     """Find nearby pesticide shops in a district or by coordinates"""
@@ -409,16 +469,76 @@ def nearby_shops(request, district=None):
         })
     
     elif district:
-        shops = PesticideShop.objects.filter(district=district)
+        shops = PesticideShop.objects.filter(district__iexact=district).order_by('-created_at')
         return render(request, 'advisory/nearby_shops.html', {
             'shops': shops,
             'district': district,
             'by_location': False
         })
     else:
-        shops = PesticideShop.objects.all()
+        shops = PesticideShop.objects.all().order_by('-created_at')
         return render(request, 'advisory/nearby_shops.html', {
             'shops': shops,
             'district': 'all areas',
             'by_location': False
         })
+
+
+@csrf_exempt
+def detect_location_language(request):
+    """Resolve an Indian state (or lat/lon coordinates) into its regional language."""
+    state = (request.GET.get('state') or request.POST.get('state') or '').strip()
+    lat = (request.GET.get('lat') or request.POST.get('lat') or '').strip()
+    lon = (request.GET.get('lon') or request.POST.get('lon') or '').strip()
+
+    if not state and lat and lon:
+        try:
+            resp = requests.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    'format': 'json',
+                    'lat': lat,
+                    'lon': lon,
+                    'addressdetails': 1,
+                    'accept-language': 'en',
+                },
+                headers={'User-Agent': 'KrishiSalahkar/1.0'},
+                timeout=6,
+            )
+            if resp.status_code == 200:
+                addr = resp.json().get('address', {})
+                state = addr.get('state') or addr.get('region') or ''
+        except Exception:
+            state = ''
+
+    lang_info = detect_language_from_state(state)
+    request.session['detected_state'] = state
+    request.session['detected_regional_lang'] = lang_info['code']
+    if not request.session.get('site_language_manual'):
+        request.session['site_language'] = lang_info['code']
+
+    return JsonResponse({
+        'status': 'success',
+        'state': state,
+        'language': lang_info,
+    })
+
+
+@csrf_exempt
+def set_language_pref(request):
+    """Persist the user's chosen language preference in session."""
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed'}, status=405)
+
+    lang_code = (request.POST.get('language') or 'en').strip().lower()
+    manual = request.POST.get('manual', 'true').lower() == 'true'
+    lang_info = get_language_info(lang_code)
+
+    request.session['site_language'] = lang_info['code']
+    request.session['site_language_manual'] = manual
+
+    return JsonResponse({
+        'status': 'success',
+        'language': lang_info,
+        'manual': manual,
+    })

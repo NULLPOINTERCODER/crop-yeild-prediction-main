@@ -268,11 +268,17 @@
                             <i class="fas fa-robot"></i>
                         </div>
                         <div class="flex-grow-1">
+                            {% if recommendation.crop_suitability %}
+                            <div class="bg-light p-3 rounded-3 mb-3 border-start border-4 border-success">
+                                <strong class="d-block text-success mb-1"><i class="fas fa-check-circle me-1"></i>Crop Suitability Audit</strong>
+                                <p class="mb-0 text-muted lh-lg">{{ recommendation.crop_suitability }}</p>
+                            </div>
+                            {% endif %}
                             <div class="bg-light p-4 rounded-3">
                                 <p class="mb-0 text-muted lh-lg">{{ recommendation.reasoning }}</p>
                             </div>
                             <div class="mt-3">
-                                <span class="badge bg-info me-2">Machine Learning</span>
+                                <span class="badge bg-info me-2">Groq AI Analysis</span>
                                 <span class="badge bg-secondary me-2">Historical Data</span>
                                 <span class="badge bg-success">Local Conditions</span>
                             </div>

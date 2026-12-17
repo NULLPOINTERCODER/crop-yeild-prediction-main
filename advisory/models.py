@@ -1,4 +1,5 @@
 from django.db import models
+from django.contrib.auth.models import User
 
 class FarmInput(models.Model):
     CROP_CHOICES = [
@@ -83,3 +84,51 @@ class PesticideShop(models.Model):
     
     def __str__(self):
         return f"{self.shop_name} - {self.district}"
+
+
+class UserProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
+    full_name = models.CharField(max_length=120, blank=True)
+    phone = models.CharField(max_length=15, blank=True)
+    state = models.CharField(max_length=100, blank=True)
+    district = models.CharField(max_length=100, blank=True)
+    village = models.CharField(max_length=120, blank=True)
+    farm_size_hectares = models.FloatField(blank=True, null=True)
+    primary_crop = models.CharField(max_length=50, choices=FarmInput.CROP_CHOICES, blank=True)
+    soil_type = models.CharField(max_length=20, choices=FarmInput.SOIL_CHOICES, blank=True)
+    irrigation = models.CharField(max_length=20, choices=FarmInput.IRRIGATION_CHOICES, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    PROFILE_CHECK_FIELDS = [
+        ('full_name', 'Full Name'),
+        ('email', 'Email Address'),
+        ('phone', 'Phone Number'),
+        ('state', 'State'),
+        ('district', 'District'),
+        ('farm_size_hectares', 'Farm Size (hectares)'),
+        ('primary_crop', 'Primary Crop'),
+        ('soil_type', 'Soil Type'),
+        ('irrigation', 'Irrigation Type'),
+    ]
+
+    def __str__(self):
+        return f"Profile of {self.user.username}"
+
+    def get_missing_fields(self):
+        """Return list of human-readable labels for incomplete profile fields."""
+        missing = []
+        for field_name, label in self.PROFILE_CHECK_FIELDS:
+            value = self.user.email if field_name == 'email' else getattr(self, field_name)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                missing.append(label)
+        return missing
+
+    @property
+    def completion_percentage(self):
+        total = len(self.PROFILE_CHECK_FIELDS)
+        completed = total - len(self.get_missing_fields())
+        return round((completed / total) * 100) if total else 100
+
+    @property
+    def is_complete(self):
+        return len(self.get_missing_fields()) == 0

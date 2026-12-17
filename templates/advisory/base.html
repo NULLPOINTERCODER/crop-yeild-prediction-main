@@ -36,6 +36,21 @@
             background: linear-gradient(135deg, var(--primary-green), var(--secondary-green)) !important; 
             box-shadow: 5px 10px 20px rgba(0,0,0,0.3);
             backdrop-filter: blur(10px);
+            position: relative;
+            z-index: 1050;
+            overflow: visible;
+        }
+        .navbar .navbar-collapse {
+            overflow: visible;
+        }
+        .navbar .dropdown-menu {
+            z-index: 1060;
+            margin-top: 0;
+        }
+        @media (min-width: 992px) {
+            .navbar .nav-item.dropdown:hover > .dropdown-menu {
+                display: block;
+            }
         }
         
         .hero-section { 
@@ -311,6 +326,32 @@
             .metric-value { font-size: 2rem; }
             .language-toggle { top: 70px; right: 10px; }
         }
+
+        /* Hide Google Translate top banner & tooltips so the page looks native */
+        .goog-te-banner-frame.skiptranslate,
+        iframe.goog-te-banner-frame,
+        #goog-gt-tt,
+        .goog-te-balloon-frame,
+        .goog-tooltip,
+        .goog-tooltip:hover,
+        .skiptranslate > iframe {
+            display: none !important;
+        }
+        body {
+            top: 0 !important;
+        }
+        .goog-text-highlight {
+            background-color: transparent !important;
+            box-shadow: none !important;
+        }
+        #google_translate_element {
+            position: absolute;
+            left: -9999px;
+            top: -9999px;
+            visibility: hidden;
+            height: 0;
+            overflow: hidden;
+        }
     </style>
 </head>
 <body>
@@ -342,40 +383,25 @@
                             </a>
                         </li>
                         <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="languageDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <a class="nav-link dropdown-toggle notranslate" href="#" id="languageDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
                                 <i class="fas fa-globe me-1"></i>
-                                {% if LANGUAGE_CODE == 'hi' %}हिन्दी{% elif LANGUAGE_CODE == 'or' %}ଓଡ଼ିଆ{% else %}English{% endif %}
+                                <span id="currentLanguageLabel">English</span>
                             </a>
-                            <ul class="dropdown-menu" aria-labelledby="languageDropdown">
+                            <ul class="dropdown-menu dropdown-menu-end notranslate" id="languageDropdownMenu" aria-labelledby="languageDropdown">
                                 <li>
-                                    <form action="{% url 'set_language' %}" method="post" style="display: inline;">
-                                        {% csrf_token %}
-                                        <input name="language" type="hidden" value="en">
-                                        <input name="next" type="hidden" value="{{ request.path }}">
-                                        <button type="submit" class="dropdown-item" style="background: none; border: none; cursor: pointer; width: 100%; text-align: left;">
-                                            🇬🇧 English
-                                        </button>
-                                    </form>
+                                    <button type="button" class="dropdown-item language-option" data-lang="en" data-label="English" onclick="selectSiteLanguage('en', 'English', true)">
+                                        🇬🇧 English
+                                    </button>
                                 </li>
                                 <li>
-                                    <form action="{% url 'set_language' %}" method="post" style="display: inline;">
-                                        {% csrf_token %}
-                                        <input name="language" type="hidden" value="hi">
-                                        <input name="next" type="hidden" value="{{ request.path }}">
-                                        <button type="submit" class="dropdown-item" style="background: none; border: none; cursor: pointer; width: 100%; text-align: left;">
-                                            🇮🇳 हिन्दी
-                                        </button>
-                                    </form>
+                                    <button type="button" class="dropdown-item language-option" data-lang="hi" data-label="हिन्दी" onclick="selectSiteLanguage('hi', 'हिन्दी', true)">
+                                        🇮🇳 हिन्दी
+                                    </button>
                                 </li>
-                                <li>
-                                    <form action="{% url 'set_language' %}" method="post" style="display: inline;">
-                                        {% csrf_token %}
-                                        <input name="language" type="hidden" value="or">
-                                        <input name="next" type="hidden" value="{{ request.path }}">
-                                        <button type="submit" class="dropdown-item" style="background: none; border: none; cursor: pointer; width: 100%; text-align: left;">
-                                            🇮🇳 ଓଡ଼ିଆ
-                                        </button>
-                                    </form>
+                                <li id="regionalLanguageItem" class="d-none">
+                                    <button type="button" id="regionalLanguageBtn" class="dropdown-item language-option" data-lang="" data-label="" onclick="selectRegionalLanguage()">
+                                        📍 <span id="regionalLanguageText"></span>
+                                    </button>
                                 </li>
                             </ul>
                         </li>
@@ -384,8 +410,8 @@
                                 <a class="nav-link dropdown-toggle" href="#" id="userDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
                                     <i class="fas fa-user me-1"></i>{{ user.username }}
                                 </a>
-                                <ul class="dropdown-menu" aria-labelledby="userDropdown">
-                                    <li><a class="dropdown-item" href="#profile">{% trans "Profile" %}</a></li>
+                                <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="userDropdown">
+                                    <li><a class="dropdown-item" href="{% url 'profile' %}">{% trans "Profile" %}</a></li>
                                     <li><hr class="dropdown-divider"></li>
                                     <li>
                                         <form method="post" action="{% url 'logout' %}">
@@ -511,6 +537,9 @@
             color: white;
             margin-right: auto;
         }
+        .bot-msg p, .user-msg p {
+            white-space: pre-wrap;
+        }
         .user-msg {
             background: #e3f2fd;
             color: #333;
@@ -573,17 +602,29 @@
             modal.style.display = modal.style.display === 'none' ? 'flex' : 'none';
         }
 
+        function appendChatMessage(className, text) {
+            const messagesDiv = document.getElementById('chatbotMessages');
+            const wrapper = document.createElement('div');
+            wrapper.className = className;
+            const p = document.createElement('p');
+            p.className = 'mb-0';
+            p.textContent = text;
+            wrapper.appendChild(p);
+            messagesDiv.appendChild(wrapper);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+            return wrapper;
+        }
+
         function sendChatMessage() {
             const input = document.getElementById('chatbotInput');
             const message = input.value.trim();
             if (!message) return;
 
-            const messagesDiv = document.getElementById('chatbotMessages');
-            messagesDiv.innerHTML += `<div class="user-msg"><p class="mb-0">${message}</p></div>`;
+            appendChatMessage('user-msg', message);
             input.value = '';
-            messagesDiv.scrollTop = messagesDiv.scrollHeight;
 
-            messagesDiv.innerHTML += `<div class="bot-msg"><p class="mb-0">Thinking...</p></div>`;
+            const loadingMsg = appendChatMessage('bot-msg', 'Thinking...');
+            const activeLang = getActiveSiteLanguage();
 
             fetch('/chatbot/', {
                 method: 'POST',
@@ -591,33 +632,229 @@
                     'Content-Type': 'application/x-www-form-urlencoded',
                     'X-CSRFToken': getCookie('csrftoken')
                 },
-                body: 'message=' + encodeURIComponent(message)
+                body: 'message=' + encodeURIComponent(message) + '&language=' + encodeURIComponent(activeLang)
             })
             .then(response => response.json())
             .then(data => {
-                const lastMsg = messagesDiv.lastElementChild;
-                if (lastMsg && lastMsg.textContent === 'Thinking...') {
-                    lastMsg.remove();
-                }
+                loadingMsg.remove();
                 if (data.status === 'success') {
-                    messagesDiv.innerHTML += `<div class="bot-msg"><p class="mb-0">${data.response}</p></div>`;
+                    const cls = activeLang !== 'en' ? 'bot-msg notranslate' : 'bot-msg';
+                    appendChatMessage(cls, data.response);
                 } else {
-                    messagesDiv.innerHTML += `<div class="bot-msg"><p class="mb-0">Sorry, I encountered an error. Please try again.</p></div>`;
+                    appendChatMessage('bot-msg', 'Sorry, I encountered an error. Please try again.');
                 }
-                messagesDiv.scrollTop = messagesDiv.scrollHeight;
             })
             .catch(error => {
-                const lastMsg = messagesDiv.lastElementChild;
-                if (lastMsg && lastMsg.textContent === 'Thinking...') {
-                    lastMsg.remove();
-                }
-                messagesDiv.innerHTML += `<div class="bot-msg"><p class="mb-0">Sorry, I encountered an error. Please try again.</p></div>`;
-                messagesDiv.scrollTop = messagesDiv.scrollHeight;
+                loadingMsg.remove();
+                appendChatMessage('bot-msg', 'Sorry, I encountered an error. Please try again.');
             });
         }
         </script>
 
-        <!-- Language Dropdown - REMOVED FROM HERE -->
+        <!-- Hidden Google Translate container for full-site regional translation -->
+        <div id="google_translate_element" class="notranslate"></div>
+        <script>
+        const LANG_STORAGE_KEYS = {
+            active: 'krishi_active_lang',
+            activeLabel: 'krishi_active_lang_label',
+            manual: 'krishi_lang_manual',
+            detectedLang: 'krishi_detected_lang',
+            detectedLabel: 'krishi_detected_lang_label',
+            detectedState: 'krishi_detected_state'
+        };
+
+        function getActiveSiteLanguage() {
+            return localStorage.getItem(LANG_STORAGE_KEYS.active) || 'en';
+        }
+
+        function setGoogTransCookie(langCode) {
+            if (!langCode || langCode === 'en') {
+                document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+                document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=' + window.location.hostname + ';';
+            } else {
+                document.cookie = 'googtrans=/en/' + langCode + '; path=/;';
+            }
+        }
+
+        function updateLanguageUI(langCode, label) {
+            const currentLabelEl = document.getElementById('currentLanguageLabel');
+            if (currentLabelEl) {
+                currentLabelEl.textContent = label || 'English';
+            }
+            document.querySelectorAll('.language-option').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.lang === langCode);
+            });
+        }
+
+        function showRegionalLanguageOption(langCode, nativeName, stateName) {
+            const item = document.getElementById('regionalLanguageItem');
+            const btn = document.getElementById('regionalLanguageBtn');
+            const text = document.getElementById('regionalLanguageText');
+            if (!item || !btn || !text) return;
+
+            if (langCode && langCode !== 'en' && langCode !== 'hi') {
+                btn.dataset.lang = langCode;
+                btn.dataset.label = nativeName;
+                text.textContent = stateName ? `${nativeName} (${stateName})` : nativeName;
+                item.classList.remove('d-none');
+            } else {
+                item.classList.add('d-none');
+            }
+        }
+
+        function persistLanguagePreference(langCode, isManual) {
+            fetch('/api/set-language-pref/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'X-CSRFToken': getCookie('csrftoken')
+                },
+                body: 'language=' + encodeURIComponent(langCode) + '&manual=' + encodeURIComponent(isManual ? 'true' : 'false')
+            }).catch(() => {});
+        }
+
+        function applyGoogleTranslate(langCode, attempt = 0) {
+            setGoogTransCookie(langCode);
+            const combo = document.querySelector('.goog-te-combo');
+            if (!combo) {
+                if (langCode !== 'en' && attempt < 25) {
+                    setTimeout(() => applyGoogleTranslate(langCode, attempt + 1), 250);
+                }
+                return;
+            }
+
+            if (langCode === 'en') {
+                if (combo.value && combo.value !== 'en') {
+                    window.location.reload();
+                }
+                return;
+            }
+
+            if (combo.value !== langCode) {
+                combo.value = langCode;
+                combo.dispatchEvent(new Event('change'));
+            }
+        }
+
+        function selectSiteLanguage(langCode, label, isManual = true) {
+            const prevLang = getActiveSiteLanguage();
+            localStorage.setItem(LANG_STORAGE_KEYS.active, langCode);
+            localStorage.setItem(LANG_STORAGE_KEYS.activeLabel, label);
+            if (isManual) {
+                localStorage.setItem(LANG_STORAGE_KEYS.manual, 'true');
+            }
+
+            updateLanguageUI(langCode, label);
+            persistLanguagePreference(langCode, isManual);
+
+            if (langCode === 'en' && prevLang !== 'en') {
+                setGoogTransCookie('en');
+                window.location.reload();
+                return;
+            }
+
+            applyGoogleTranslate(langCode);
+        }
+
+        function selectRegionalLanguage() {
+            const btn = document.getElementById('regionalLanguageBtn');
+            if (btn && btn.dataset.lang) {
+                selectSiteLanguage(btn.dataset.lang, btn.dataset.label, true);
+            }
+        }
+
+        function applyDetectedLocationResult(data, allowSwitch) {
+            if (!data || !data.language) return;
+            const lang = data.language;
+            const stateName = data.state || '';
+
+            localStorage.setItem(LANG_STORAGE_KEYS.detectedLang, lang.code);
+            localStorage.setItem(LANG_STORAGE_KEYS.detectedLabel, lang.native_name);
+            localStorage.setItem(LANG_STORAGE_KEYS.detectedState, stateName);
+
+            showRegionalLanguageOption(lang.code, lang.native_name, stateName);
+
+            if (allowSwitch && localStorage.getItem(LANG_STORAGE_KEYS.manual) !== 'true') {
+                selectSiteLanguage(lang.code, lang.native_name, false);
+            }
+        }
+
+        function googleTranslateElementInit() {
+            new google.translate.TranslateElement({
+                pageLanguage: 'en',
+                includedLanguages: 'en,hi,or,gu,mr,bn,pa,ta,te,kn,ml,as,ur',
+                autoDisplay: false
+            }, 'google_translate_element');
+
+            const activeLang = getActiveSiteLanguage();
+            if (activeLang && activeLang !== 'en') {
+                setTimeout(() => applyGoogleTranslate(activeLang), 200);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            const savedActive = localStorage.getItem(LANG_STORAGE_KEYS.active);
+            const savedLabel = localStorage.getItem(LANG_STORAGE_KEYS.activeLabel);
+            const detectedLang = localStorage.getItem(LANG_STORAGE_KEYS.detectedLang);
+            const detectedLabel = localStorage.getItem(LANG_STORAGE_KEYS.detectedLabel);
+            const detectedState = localStorage.getItem(LANG_STORAGE_KEYS.detectedState);
+
+            if (detectedLang && detectedLabel) {
+                showRegionalLanguageOption(detectedLang, detectedLabel, detectedState);
+            }
+
+            if (savedActive && savedLabel) {
+                updateLanguageUI(savedActive, savedLabel);
+                setGoogTransCookie(savedActive);
+            } else {
+                updateLanguageUI('en', 'English');
+            }
+
+            const isManual = localStorage.getItem(LANG_STORAGE_KEYS.manual) === 'true';
+            if (isManual || detectedLang) {
+                return;
+            }
+
+            let gpsResolved = false;
+
+            // 1. Try browser GPS geolocation first (most accurate)
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    function(position) {
+                        gpsResolved = true;
+                        const lat = position.coords.latitude;
+                        const lon = position.coords.longitude;
+                        fetch(`/api/detect-location-language/?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`)
+                            .then(r => r.json())
+                            .then(data => applyDetectedLocationResult(data, true))
+                            .catch(() => {});
+                    },
+                    function() {
+                        // GPS denied or unavailable; IP fallback handles it
+                    },
+                    { enableHighAccuracy: false, timeout: 6000, maximumAge: 3600000 }
+                );
+            }
+
+            // 2. Silent IP geolocation fallback so regional language activates even before/without GPS
+            fetch('https://ipapi.co/json/')
+                .then(r => r.json())
+                .then(ipData => {
+                    if (gpsResolved) return;
+                    const region = ipData && (ipData.region || ipData.city);
+                    if (!region) return;
+                    return fetch(`/api/detect-location-language/?state=${encodeURIComponent(region)}`)
+                        .then(r => r.json())
+                        .then(data => {
+                            if (!gpsResolved) {
+                                applyDetectedLocationResult(data, true);
+                            }
+                        });
+                })
+                .catch(() => {});
+        });
+        </script>
+        <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
 
         <footer class="mt-5" style="background: linear-gradient(135deg, var(--primary-green), var(--secondary-green)); color: white; position: relative; overflow: hidden;">
             <div class="floating-elements"></div>
@@ -649,5 +886,3 @@
                 </div>
             </div>
         </footer>
-
-    </script>

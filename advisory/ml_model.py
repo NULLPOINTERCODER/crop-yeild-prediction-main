@@ -1,9 +1,11 @@
+import json
+import re
 import random
 import os
 from django.conf import settings
 import statistics
 import pickle
-import openai
+from .llm import generate_chat_completion
 
 class YieldPredictor:
     def __init__(self):
@@ -169,121 +171,118 @@ class YieldPredictor:
 
         return max(prediction, 100), confidence
     
-    def generate_recommendations(self, farm_input, predicted_yield):
-        """Generate AI-powered actionable recommendations with Suitability Audit"""
-        import openai
-        from django.conf import settings
-        
-        try:
-            # Create a more structured and critical prompt for the AI
-            prompt = f"""You are a senior agricultural consultant for India. Evaluate this farm setup for technical suitability and yield optimization.
+    @staticmethod
+    def _clean_ai_text(value):
+        """Strip stray markdown formatting from AI-generated recommendation text."""
+        text = str(value or '').strip()
+        text = re.sub(r'\*\*|__', '', text)
+        text = re.sub(r'^\s*#{1,6}\s*', '', text, flags=re.MULTILINE)
+        return text.strip()
 
-Farm Details:
+    @staticmethod
+    def _parse_json_payload(raw_text):
+        """Extract and parse a JSON object from an LLM response."""
+        cleaned = (raw_text or '').strip()
+        if cleaned.startswith('```'):
+            cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
+            cleaned = re.sub(r'\s*```$', '', cleaned)
+        match = re.search(r'\{.*\}', cleaned, flags=re.DOTALL)
+        if match:
+            cleaned = match.group(0)
+        return json.loads(cleaned)
+
+    def generate_recommendations(self, farm_input, predicted_yield):
+        """Generate Groq AI-powered recommendations, reasoning, and special advice from form inputs."""
+        crop_name = farm_input.manual_crop if farm_input.crop == 'other' and farm_input.manual_crop else farm_input.get_crop_display()
+
+        try:
+            prompt = f"""You are a senior Indian agricultural scientist and farm advisor.
+Analyze every detail of this farmer's submitted form and return a JSON object with personalized, practical, science-backed guidance.
+
+Farmer's Form Inputs:
 - State: {farm_input.state}
 - District: {farm_input.district}
-- Target Crop: {farm_input.manual_crop if farm_input.crop == 'other' else farm_input.get_crop_display()}
-- Season: {farm_input.get_season_display()}
+- Crop: {crop_name}
+- Growing Season: {farm_input.get_season_display()}
+- Sowing Date: {farm_input.sowing_date}
+- Field Area: {farm_input.field_area} hectares
+- Irrigation Type: {farm_input.get_irrigation_display()}
 - Soil Type: {farm_input.get_soil_type_display()}
-- Irrigation: {farm_input.get_irrigation_display()}
 - Seed Variety: {farm_input.get_seed_variety_display()}
-- Soil Health Card: {'Available' if farm_input.soil_health_card else 'Not Available'}
-- Current Pests: {'Yes' if farm_input.pest_presence else 'No'}
-- Predicted Base Yield: {predicted_yield:.0f} kg/ha
+- Soil Health Card Available: {'Yes' if farm_input.soil_health_card else 'No'}
+- Pest/Disease Currently Present: {'Yes' if farm_input.pest_presence else 'No'}
+- Baseline Estimated Yield: {predicted_yield:.0f} kg/ha
 
-Instructions:
-1. SUITABILITY AUDIT: Determine if the target crop is a good match for the soil type, season, and irrigation level in {farm_input.state}. 
-   - If suitable: Explain why. 
-   - If UNSUITABLE (e.g., Rice in summer without water, Wheat in saline soil, etc.): Explicitly warn the user, explain why, and suggest 2-3 better alternative crops for these exact conditions.
+Return ONLY a valid JSON object (no markdown fences, no `**` bold markers) with these exact keys:
+{{
+  "crop_suitability": "2-3 sentences auditing whether {crop_name} suits {farm_input.get_soil_type_display()} soil, {farm_input.get_season_display()} season, and {farm_input.get_irrigation_display()} irrigation in {farm_input.district}, {farm_input.state}. If poorly suited, warn clearly and suggest 2-3 better alternative crops.",
+  "action_1": "High Priority Immediate Action (2-3 concrete sentences for today/sowing stage, factoring in sowing date {farm_input.sowing_date}, pest status, soil health card, and {farm_input.field_area} ha field area).",
+  "action_2": "Medium Priority This-Week Action (2-3 concrete sentences covering balanced NPK/micronutrient doses or irrigation schedule tailored to {crop_name} and {farm_input.get_soil_type_display()} soil).",
+  "action_3": "Standard Priority This-Month Action (2-3 concrete sentences covering crop growth stage care, weed/pest monitoring, or moisture conservation for this month).",
+  "reasoning": "3-4 sentences explaining how the yield estimate ({predicted_yield:.0f} kg/ha), climate/soil conditions in {farm_input.district}, {farm_input.state}, {farm_input.get_irrigation_display()} irrigation, {farm_input.get_seed_variety_display()} seeds, and pest/soil health card inputs shaped this advisory.",
+  "special_advice": "2-3 sentences giving one high-impact, region-specific expert tip tailored specifically to {crop_name} farmers in {farm_input.district}, {farm_input.state}.",
+  "estimated_gain": 12.0
+}}
 
-2. TOP 3 PRIORITY ACTIONS: Provide 3 concrete, timed actions to maximize yield for this specific scenario.
+Rules:
+- Every text field must be clean plain text (no `**`, no markdown headings, no bullet symbols).
+- `action_1`, `action_2`, and `action_3` must be distinct, concrete, and directly tied to the form inputs.
+- `estimated_gain` must be a single number (e.g. 12.5) representing realistic percentage yield improvement (between 2 and 35)."""
 
-3. SPECIAL ADVICE: One high-impact expert tip for this specific district/region.
-
-Response Format (STRICT):
-CROP SUITABILITY: [Audit text here]
----
-ACTION 1: [Priority 1 action with timing]
-ACTION 2: [Priority 2 action with timing]
-ACTION 3: [Priority 3 action with timing]
----
-SPECIAL ADVICE: [Region-specific expert tip]"""
-
-            client = openai.OpenAI(api_key=settings.TOGETHER_AI_API_KEY, base_url="https://api.together.xyz/v1")
-            response = client.chat.completions.create(
-                model="mistralai/Mixtral-8x7B-Instruct-v0.1",
+            ai_response = generate_chat_completion(
                 messages=[
-                    {"role": "system", "content": "You are a precise agricultural scientist. You provide data-driven audits and actionable advice for Indian farmers."},
+                    {
+                        "role": "system",
+                        "content": "You are a precise Indian agricultural scientist. Always respond with a single valid JSON object containing plain-text values tailored to the farmer's exact inputs."
+                    },
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=800,
-                temperature=0.4
+                max_tokens=1600,
+                temperature=0.4,
+                response_format={"type": "json_object"},
             )
-            
-            ai_response = response.choices[0].message.content.strip()
             print(f"DEBUG AI Response:\n{ai_response}")
-            
-            # Parsing logic for the structured output
-            sections = ai_response.split('---')
-            
-            crop_suitability = ""
-            actions = []
-            special_advice = ""
-            
-            for section in sections:
-                section = section.strip()
-                if section.startswith('CROP SUITABILITY:'):
-                    crop_suitability = section.replace('CROP SUITABILITY:', '').strip()
-                elif 'ACTION 1:' in section:
-                    # Extract Actions
-                    lines = section.split('\n')
-                    for line in lines:
-                        if 'ACTION' in line and ':' in line:
-                            actions.append(line.split(':', 1)[1].strip())
-                elif section.startswith('SPECIAL ADVICE:'):
-                    special_advice = section.replace('SPECIAL ADVICE:', '').strip()
 
-            # Robust fallback parsing if separators fail
-            if not crop_suitability or not actions or not special_advice:
-                lines = ai_response.split('\n')
-                for i, line in enumerate(lines):
-                    if 'CROP SUITABILITY:' in line:
-                        crop_suitability = line.split(':', 1)[1].strip() if ':' in line else ""
-                    elif 'ACTION 1:' in line:
-                        actions.append(line.split(':', 1)[1].strip())
-                    elif 'ACTION 2:' in line:
-                        actions.append(line.split(':', 1)[1].strip())
-                    elif 'ACTION 3:' in line:
-                        actions.append(line.split(':', 1)[1].strip())
-                    elif 'SPECIAL ADVICE:' in line:
-                        special_advice = line.split(':', 1)[1].strip()
+            data = self._parse_json_payload(ai_response)
 
-            # Ensure we have data
-            while len(actions) < 3:
-                actions.append("Monitor soil moisture levels and consult with local Krishi Vigyan Kendra (KVK).")
-            
+            action_1 = self._clean_ai_text(data.get('action_1')) or self._get_priority_action_1(farm_input)
+            action_2 = self._clean_ai_text(data.get('action_2')) or self._get_priority_action_2(farm_input)
+            action_3 = self._clean_ai_text(data.get('action_3')) or self._get_priority_action_3(farm_input)
+            reasoning = self._clean_ai_text(data.get('reasoning'))
+            crop_suitability = self._clean_ai_text(data.get('crop_suitability'))
+            special_advice = self._clean_ai_text(data.get('special_advice'))
+
+            if not reasoning:
+                reasoning = self._get_reasoning(farm_input)
             if not crop_suitability:
-                crop_suitability = f"The selected crop is generally suitable for {farm_input.get_soil_type_display()} soil in {farm_input.get_season_display()}."
-            
+                crop_suitability = self._get_crop_suitability(farm_input)
             if not special_advice:
-                special_advice = f"Focus on integrated nutrient management to sustain long-term soil fertility in {farm_input.district}."
+                special_advice = self._get_special_advice(farm_input)
+
+            raw_gain = data.get('estimated_gain')
+            try:
+                estimated_gain = float(raw_gain)
+                estimated_gain = max(1.0, min(45.0, estimated_gain))
+            except (TypeError, ValueError):
+                estimated_gain = self._calculate_potential_gain(farm_input)
 
             return {
-                'action_1': actions[0],
-                'action_2': actions[1],
-                'action_3': actions[2],
-                'reasoning': f"Expert analysis for {farm_input.get_crop_display()} cultivation in {farm_input.district}, {farm_input.state}.",
-                'estimated_gain': self._calculate_potential_gain(farm_input),
+                'action_1': action_1,
+                'action_2': action_2,
+                'action_3': action_3,
+                'reasoning': reasoning,
+                'estimated_gain': round(estimated_gain, 1),
                 'crop_suitability': crop_suitability,
-                'special_advice': special_advice
+                'special_advice': special_advice,
             }
-            
+
         except Exception as e:
             print(f"CRITICAL AI ERROR: {e}")
             return {
                 'action_1': self._get_priority_action_1(farm_input),
                 'action_2': self._get_priority_action_2(farm_input),
                 'action_3': self._get_priority_action_3(farm_input),
-                'reasoning': "Rule-based analysis (AI API currently unavailable).",
+                'reasoning': self._get_reasoning(farm_input),
                 'estimated_gain': self._calculate_potential_gain(farm_input),
                 'crop_suitability': self._get_crop_suitability(farm_input),
                 'special_advice': self._get_special_advice(farm_input)
@@ -356,6 +355,15 @@ SPECIAL ADVICE: [Region-specific expert tip]"""
             return "TIMING: Ensure timely sowing and harvest to avoid heat stress and maximize market prices"
         else:
             return "FIELD MANAGEMENT: Maintain proper plant spacing, weed control, and regular field monitoring for diseases"
+
+    def _get_reasoning(self, farm_input):
+        """Fallback reasoning summary if AI API is unavailable"""
+        crop_name = farm_input.manual_crop if farm_input.crop == 'other' and farm_input.manual_crop else farm_input.get_crop_display()
+        return (
+            f"Analysis for {crop_name} ({farm_input.get_seed_variety_display()}) in {farm_input.district}, {farm_input.state} "
+            f"during {farm_input.get_season_display()} season on {farm_input.get_soil_type_display()} soil "
+            f"with {farm_input.get_irrigation_display()} irrigation across {farm_input.field_area} ha."
+        )
 
     def _get_special_advice(self, farm_input):
         """Get special advice for the farm"""

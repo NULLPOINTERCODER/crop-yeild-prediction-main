@@ -132,9 +132,15 @@
         </div>
     {% endif %}
     
-    <div class="mt-4">
+    <div class="mt-4 d-flex gap-2">
         <a href="{% url 'home' %}" class="btn btn-outline-primary">
             <i class="fas fa-arrow-left me-2"></i>Back to Home
+        </a>
+        <a href="{% url 'register_shop' %}" class="btn btn-success">
+            <i class="fas fa-store me-2"></i>Register a Shop
+        </a>
+        <a href="{% url 'nearby_shops_all' %}" class="btn btn-outline-success">
+            <i class="fas fa-list me-2"></i>View All Shops
         </a>
     </div>
 </div>
